@@ -436,21 +436,25 @@ def write_json_atomic(path: str, data: dict) -> bool:
         return False
 
 
+# On Windows a reader using open() can block os.replace() while the file is
+# open. Use the same lock for reads, direct writes and read-modify-write.
+_update_lock = threading.RLock()
+
+
 def load_config() -> dict:
-    try:
-        if os.path.exists(CONFIG_PATH):
-            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
-    except Exception as e:
-        log_msg(f"Failed to read config.json: {e}")
-    return {}
+    with _update_lock:
+        try:
+            if os.path.exists(CONFIG_PATH):
+                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                    return json.load(f)
+        except Exception as e:
+            log_msg(f"Failed to read config.json: {e}")
+        return {}
 
 
 def save_config(config_dict: dict) -> bool:
-    return write_json_atomic(CONFIG_PATH, config_dict)
-
-
-_update_lock = threading.Lock()
+    with _update_lock:
+        return write_json_atomic(CONFIG_PATH, config_dict)
 
 
 def update_config(updates: dict):

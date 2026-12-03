@@ -17,11 +17,14 @@ import webview
 from quickres import config
 from quickres.config import resource_path
 from quickres.webview.bridge import Api
+from quickres.webview.tray import WindowsTray
 
 _WINDOW = None
 _DEFAULT_SIZE = (520, 700)
 _MIN_SIZE = (420, 500)
 _RESIZE_SAVE_DELAY_S = 0.5
+_FIRST_PAINT_TIMEOUT_S = 8.0
+_THEME_BACKGROUND = {"dark": "#08080a", "light": "#f4f4f2"}
 
 
 def _valid_size(width, height):
@@ -44,8 +47,7 @@ def _work_area_size():
         return None
 
 
-def _initial_geometry():
-    cfg = config.load_config()
+def _initial_geometry(cfg):
     stored = cfg.get("window_size") if isinstance(cfg, dict) else None
     size = _valid_size(stored.get("width"), stored.get("height")) if isinstance(stored, dict) else None
     width, height = size or _DEFAULT_SIZE
@@ -152,7 +154,12 @@ def run_app(*, create_window_fn=None, start_fn=None):
     start_fn = start_fn or webview.start
 
     api = Api()
-    size, minimum = _initial_geometry()
+    cfg = config.load_config()
+    size, minimum = _initial_geometry(cfg)
+    start_in_tray = cfg.get("start_in_tray") is True
+    initial_theme = cfg.get("theme")
+    if initial_theme not in ("dark", "light"):
+        initial_theme = config.detect_system_theme()
     window = create_window_fn(
         "QuickRes",
         resource_path("quickres/webview/panel.html"),
@@ -166,12 +173,64 @@ def run_app(*, create_window_fn=None, start_fn=None):
         height=size[1],
         min_size=minimum,
         resizable=True,
+        hidden=True,
+        background_color=_THEME_BACKGROUND[initial_theme],
     )
     _WINDOW = window
     geometry = _WindowSizePersistence(window, size, minimum)
     window.events.resized += geometry.resized
+    tray = None
+    reveal_timer = None
+    reveal_lock = threading.Lock()
+    reveal_finished = False
+    reveal_window = not start_in_tray
+
+    def _finish_reveal():
+        nonlocal reveal_finished
+        with reveal_lock:
+            if reveal_finished or not reveal_window:
+                return
+            reveal_finished = True
+            if reveal_timer is not None:
+                reveal_timer.cancel()
+        config.call_logged(window.show, on_error="Show QuickRes window")
+
+    def _before_show():
+        nonlocal tray, reveal_window, reveal_timer
+        tray = config.call_logged(WindowsTray, window, on_error="Initialize QuickRes tray")
+        if start_in_tray:
+            reveal_window = not (tray and config.call_logged(tray.show_icon, on_error="Show QuickRes tray icon"))
+        if reveal_window:
+            # Even a failed navigation must leave the user a window they can close.
+            reveal_timer = threading.Timer(_FIRST_PAINT_TIMEOUT_S, _finish_reveal)
+            reveal_timer.daemon = True
+            reveal_timer.start()
+
+    def _on_loaded():
+        if not reveal_window or reveal_finished:
+            return
+        config.call_logged(
+            window.run_js,
+            f"if (!document.documentElement.dataset.booted) document.documentElement.dataset.theme = '{initial_theme}'",
+            on_error="Apply QuickRes startup theme",
+        )
+        _finish_reveal()
+
+    before_show = getattr(window.events, "before_show", None)
+    if before_show is not None:
+        before_show += _before_show
+    loaded = getattr(window.events, "loaded", None)
+    if loaded is not None:
+        loaded += _on_loaded
 
     def _on_closing():
+        nonlocal reveal_finished
+        with reveal_lock:
+            reveal_finished = True
+            if reveal_timer is not None:
+                reveal_timer.cancel()
+        if tray is not None:
+            config.call_logged(tray.close, on_error="_on_closing: tray")
         config.call_logged(geometry.close, on_error="_on_closing: window_size")
         # Window teardown makes a best-effort attempt to resolve any
         # still-armed 10s auto-revert guard itself before the process

@@ -70,6 +70,10 @@ Duplicate presets are not added twice. Up to 100 custom presets can be saved. Re
 
 More troubleshooting is in the in-app FAQ.
 
+## Startup and system tray
+
+Open **Settings** to start QuickRes when you sign in to Windows, start it in the system tray, send the window to the tray when minimized, or start the last saved hotkey profile when QuickRes opens. Each option is off by default. Click the tray icon or select **Open QuickRes** to restore the window. Closing the window or choosing **Exit** in the tray shuts down QuickRes and stops the hotkey.
+
 ## License / usage
 
 This project is fully open source. Feel free to modify it for your own use.
@@ -86,7 +90,7 @@ To prepare a release:
 
 1. Set `__version__` in `quickres/__init__.py` to a version newer than all published releases, such as `1.3.0` or `1.3.0-beta.1`, and push the change.
 2. Open **Actions > Draft release > Run workflow** and choose the branch to build. The optional version field must match the source version; it does not change it.
-3. After checks pass, the workflow builds an application directory from `QuickRes.spec`, packages it with Velopack 1.2.161, and creates a draft containing the installer, portable ZIP, update `.nupkg`, channel feed, `SHA256SUMS.txt`, and a changelog of commits since the previous published version. Files and release notes are also available as a workflow artifact.
+3. After checks pass, the workflow builds an application directory from `QuickRes.spec`, packages it with Velopack 1.2.161, and creates a draft containing the installer, portable ZIP, update `.nupkg`, channel feed, `SHA256SUMS.txt`, and release notes from the matching section in [CHANGELOG.md](CHANGELOG.md). If there is no matching section, the notes list commits since the previous published version. Files and release notes are also available as a workflow artifact.
 4. Review the draft and publish it manually. Beta, alpha, and RC versions are marked as prereleases.
 
 Rerunning the same commit can refresh its draft. Published releases, existing tags pointing to other commits, and drafts for other commits are not overwritten.

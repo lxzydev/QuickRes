@@ -26,6 +26,7 @@ from quickres import display
 from quickres import monitors
 from quickres import recovery
 from quickres import updater
+from quickres import startup
 from quickres.config import detect_system_theme, log_msg
 from quickres import config
 from quickres import i18n
@@ -48,8 +49,8 @@ _EXTERNAL_URL_ALLOWED_HOSTS = {"quickres.online", "github.com"}
 _RES_TEXT_RE = re.compile(r"^(\d{2,5})\s*[x, ]\s*(\d{2,5})$")
 
 _MAX_SAVED_RESOLUTION_PRESETS = 100
-# Serialize read-modify-write of the preset list across bridge threads (and
-# Api instances). config.update_config separately preserves unrelated settings.
+_BUILTIN_RESOLUTIONS = {f"{width}x{height}" for _, width, height in display.QUICK_LIST}
+# Serialize preset and favorite writes across bridge threads and Api instances.
 _resolution_presets_lock = threading.Lock()
 
 _FAQ_KEYS = [
@@ -84,6 +85,7 @@ def _ui_strings(lang: str | None = None) -> dict:
         "quick_resolutions_label", "custom_resolution_label", "custom_res_placeholder",
         "btn_apply", "btn_save_preset", "preset_save_note", "preset_saved",
         "preset_already_exists", "preset_removed", "preset_remove_label", "preset_busy",
+        "launch_settings", "launch_on_login", "launch_in_tray", "launch_minimize_to_tray", "launch_start_hotkey",
         "hotkey_toggle_label", "native_label", "stretched_label",
         "btn_start_hotkey", "btn_stop_hotkey", "hotkey_state_stopped", "hotkey_state_running",
         "notice_title", "btn_faq", "btn_monitors", "btn_updates",
@@ -113,7 +115,7 @@ def _faq_bundle(lang: str | None = None) -> list:
     return [{"q": i18n.t(q_key, lang=lang), "a": i18n.t(a_key, lang=lang)} for q_key, a_key in _FAQ_KEYS]
 
 
-def _ui_preferences(value, *, strict=False):
+def _ui_preferences(value, saved_presets, *, strict=False):
     defaults = {"collapsed_sections": ["custom", "hotkey"], "favorite_resolutions": []}
     if not isinstance(value, dict):
         if strict:
@@ -124,11 +126,13 @@ def _ui_preferences(value, *, strict=False):
     result = {}
     for key, fallback in defaults.items():
         items = value.get(key, fallback)
-        valid = isinstance(items, list) and len(items) <= 100 and all(isinstance(item, str) for item in items)
+        valid = isinstance(items, list) and all(isinstance(item, str) for item in items)
         if valid and key == "collapsed_sections":
-            valid = all(item in {"quick", "custom", "hotkey"} for item in items)
+            valid = len(items) <= 100 and all(item in {"quick", "custom", "hotkey"} for item in items)
         elif valid:
             valid = all(re.fullmatch(r"[1-9]\d{1,4}x[1-9]\d{1,4}", item) for item in items)
+            visible_resolutions = _BUILTIN_RESOLUTIONS.union(saved_presets)
+            items = [item for item in items if item in visible_resolutions]
         if not valid and strict:
             raise ValueError(f"Invalid {key}")
         result[key] = list(dict.fromkeys(items)) if valid else list(fallback)
@@ -575,6 +579,9 @@ class Api:
         # completed resolution and must never populate this cache.
         self._boot_recovery_result = None
         self._hotkey_lock = threading.Lock()
+        self._launch_hotkey_lock = threading.Lock()
+        self._launch_hotkey_attempted = False
+        self._launch_hotkey_error = None
         self._hotkey_toggle = None
         self._hotkey_running = False
         self._hotkey_restore_pending = False
@@ -608,10 +615,9 @@ class Api:
         if saved_presets is None:
             saved_presets = _saved_resolution_presets(config.load_config().get("saved_resolution_presets"))
         entries = [(label, width, height, False) for label, width, height in display.QUICK_LIST]
-        builtins = {(width, height) for _, width, height in display.QUICK_LIST}
         for value in saved_presets:
-            width, height = _coerce_wh(value)
-            if (width, height) not in builtins:
+            if value not in _BUILTIN_RESOLUTIONS:
+                width, height = _coerce_wh(value)
                 entries.append((f"{width} x {height}", width, height, True))
         presets = [
             {
@@ -634,7 +640,17 @@ class Api:
         lang_setting = cfg.get("language", "auto")
         resolved_lang = i18n.resolve_language(lang_setting)
         i18n.set_language(resolved_lang)
-        resolution_state = self._resolution_state()
+        saved_presets = _saved_resolution_presets(cfg.get("saved_resolution_presets"))
+        resolution_state = self._resolution_state(saved_presets)
+        pending = self.recover_on_boot()
+        hotkey_startup_error = self._start_hotkey_on_launch(cfg, resolved_lang)
+        native_res = cfg.get("native_res") or ""
+        stretched_res = cfg.get("stretched_res") or ""
+        supported = ()
+        if not native_res or not stretched_res:
+            supported = config.call_logged(
+                display.get_supported_resolutions, on_error="Read hotkey default modes",
+            ) or ()
         return {
             "theme": theme,
             "version": __version__,
@@ -645,24 +661,71 @@ class Api:
             },
             "strings": _ui_strings(resolved_lang),
             **resolution_state,
+            "supported_resolutions": [
+                {"width": width, "height": height} for width, height in sorted(supported, reverse=True)
+            ],
             "hotkey": {
                 "key": cfg.get("hotkey", "F6"),
-                "native_res": cfg.get("native_res", ""),
-                "stretched_res": cfg.get("stretched_res", ""),
+                "native_res": native_res,
+                "stretched_res": stretched_res,
                 "running": self._hotkey_running,
                 "restore_pending": self._hotkey_restore_pending,
             },
-            "ui_preferences": _ui_preferences(cfg.get("ui_preferences")),
+            "ui_preferences": _ui_preferences(cfg.get("ui_preferences"), saved_presets),
             "monitors": [],
-            "pending": self.recover_on_boot(),
+            "pending": pending,
+            "hotkey_startup_error": hotkey_startup_error,
             "faq": _faq_bundle(resolved_lang),
         }
 
+    def _start_hotkey_on_launch(self, cfg, lang):
+        with self._launch_hotkey_lock:
+            if self._launch_hotkey_attempted:
+                return self._launch_hotkey_error
+            self._launch_hotkey_attempted = True
+            if cfg.get("start_hotkey_on_launch") is not True:
+                return None
+
+            result = self.start_hotkey(
+                cfg.get("hotkey", "F6"), cfg.get("native_res") or "", cfg.get("stretched_res") or "",
+            )
+            state = result.get("data") or {}
+            if state.get("running"):
+                return None
+            reason = result.get("message") or ""
+            if state.get("reason") == "unsupported":
+                mode = f"{state['width']}x{state['height']}"
+                reason = f"{i18n.t('dialog_res_not_found_title', lang=lang)}: {mode}"
+            self._launch_hotkey_error = i18n.t("launch_hotkey_failed", lang=lang, reason=reason)
+            return self._launch_hotkey_error
+
+    @bridge_op()
+    def get_launch_preferences(self):
+        cfg = config.load_config()
+        return {
+            "start_on_login": bool(config.call_logged(startup.login_enabled, on_error="Read QuickRes login entry")),
+            **{name: cfg.get(name) is True for name in startup.CONFIG_OPTIONS},
+        }
+
+    @bridge_op()
+    def set_launch_preference(self, name, enabled):
+        if not isinstance(enabled, bool):
+            raise ValueError("Launch preferences require a boolean value")
+        if name == "start_on_login":
+            startup.set_login_enabled(enabled)
+        elif name in startup.CONFIG_OPTIONS:
+            config.update_config({name: enabled})
+        else:
+            raise ValueError("Unknown launch preference")
+        return {"enabled": enabled}
+
     @bridge_op()
     def set_ui_preferences(self, preferences):
-        normalized = _ui_preferences(preferences, strict=True)
-        config.update_config({"ui_preferences": normalized})
-        return normalized
+        with _resolution_presets_lock:
+            saved = _saved_resolution_presets(config.load_config().get("saved_resolution_presets"))
+            normalized = _ui_preferences(preferences, saved, strict=True)
+            config.update_config({"ui_preferences": normalized})
+            return normalized
 
     @bridge_op()
     def get_resolution_state(self):
@@ -676,16 +739,17 @@ class Api:
         failure = self._check_resolution_support(_coerce_wh(key))
         if failure:
             return failure
-        builtins = {f"{width}x{height}" for _, width, height in display.QUICK_LIST}
         with _resolution_presets_lock:
             saved = _saved_resolution_presets(config.load_config().get("saved_resolution_presets"))
-            added = key not in saved and key not in builtins
+            added = key not in saved and key not in _BUILTIN_RESOLUTIONS
             if added:
                 if len(saved) >= _MAX_SAVED_RESOLUTION_PRESETS:
                     raise ValueError(i18n.t("preset_limit_reached", count=_MAX_SAVED_RESOLUTION_PRESETS))
                 saved.append(key)
+            state = self._resolution_state(saved)
+            if added:
                 config.update_config({"saved_resolution_presets": saved})
-            return {"ok": True, "added": added, **self._resolution_state(saved)}
+            return {"ok": True, "added": added, **state}
 
     @bridge_op()
     def remove_resolution_preset(self, value):
@@ -701,11 +765,19 @@ class Api:
                 if _coerce_wh(key) in (toggle.native_res, toggle.stretched_res):
                     raise RuntimeError(i18n.t("preset_in_use"))
             with _resolution_presets_lock:
-                saved = _saved_resolution_presets(config.load_config().get("saved_resolution_presets"))
-                if key in saved:
-                    saved.remove(key)
-                    config.update_config({"saved_resolution_presets": saved})
-                return {"ok": True, **self._resolution_state(saved)}
+                cfg = config.load_config()
+                saved = _saved_resolution_presets(cfg.get("saved_resolution_presets"))
+                if key not in saved:
+                    return {"ok": True, **self._resolution_state(saved)}
+                saved.remove(key)
+                state = self._resolution_state(saved)
+                updates = {"saved_resolution_presets": saved}
+                preferences = cfg.get("ui_preferences")
+                if isinstance(preferences, dict) and "favorite_resolutions" in preferences:
+                    favorites = _ui_preferences(preferences, saved)["favorite_resolutions"]
+                    updates["ui_preferences"] = {**preferences, "favorite_resolutions": favorites}
+                config.update_config(updates)
+                return {"ok": True, **state}
 
     @bridge_op()
     def set_theme(self, theme):
@@ -829,6 +901,8 @@ class Api:
                 raise RuntimeError("A hotkey start/stop is already in progress")
             if key not in HOTKEY_OPTIONS:
                 raise ValueError(f"Unknown hotkey: {key!r}")
+            if native == "" or stretched == "":
+                raise ValueError(i18n.t("hotkey_resolutions_required"))
             native_wh = _coerce_wh(native)
             stretched_wh = _coerce_wh(stretched)
             if self._hotkey_restore_pending:

@@ -7,8 +7,7 @@ Root cause of THIS rewrite: batch #418 (see `sdd/webview-gui-rewrite/apply-
 progress`) inverted the panel's original monochrome / zero-radius / zero-
 shadow mandate into an oklch-accent, rounded-corner, shadowed design. This
 file reverses that inversion back to the monochrome design, now pinned to
-quickres.online's own verified hex values (design D2), with real embedded
-brand fonts (design D1) and a fully monochrome, glyph-distinguished toast
+quickres.online's own verified hex values (design D2), with system fonts and a fully monochrome, glyph-distinguished toast
 system (design D5).
 
 `panel.html` is a static asset (markup + one inline <style> + one inline
@@ -52,16 +51,6 @@ FORBIDDEN_TOKENS = ["--ac", "--acbg", "--wn", "--wnbg", "--ok", "--okbg", "--er"
 FONT_TOKEN_NAMES = {"--font-display", "--font-body", "--font-mono", "--font-glyph"}
 
 CIRCULAR_SELECTORS = {".qr-monitor-notice-dot", ".qr-dialog-dot", ".qr-update-progress"}
-
-EXPECTED_FACES = {
-    ("Chakra Petch", "600"),
-    ("Chakra Petch", "700"),
-    ("IBM Plex Sans", "400"),
-    ("IBM Plex Sans", "500"),
-    ("JetBrains Mono", "400"),
-    ("JetBrains Mono", "500"),
-}
-
 
 @pytest.fixture(scope="module")
 def panel_html():
@@ -240,41 +229,31 @@ def test_07_exactly_four_font_tokens_font_glyph_scoped_to_toast_glyph(panel_html
 
 
 # =============================================================================
-# 8. Exactly the 6 pinned (family, weight) faces are embedded as base64 woff2
-#    data URIs -- no network URL survives in any of them
+# 8. The panel uses system fonts and avoids shipping unused WOFF2 data.
 # =============================================================================
 
 
-def test_08_six_embedded_base64_font_face_blocks(panel_html):
+def test_08_uses_system_fonts_without_embedded_font_data(panel_html):
     css = _style_block(panel_html)
-    blocks = re.findall(r"@font-face\{([^}]*)\}", css)
-    assert len(blocks) == 6, f"expected exactly 6 @font-face blocks, found {len(blocks)}"
-    found = set()
-    for block in blocks:
-        family_m = re.search(r"font-family:'([^']+)'", block)
-        weight_m = re.search(r"font-weight:(\d+)", block)
-        assert family_m and weight_m, f"malformed @font-face block: {block[:120]}..."
-        found.add((family_m.group(1), weight_m.group(1)))
-        assert "src:url(data:font/woff2;base64," in block, "font must be embedded as a base64 woff2 data URI"
-        assert "format('woff2')" in block
-        assert "gstatic" not in block and "http" not in block, "no network URL may remain in an embedded font"
-    assert found == EXPECTED_FACES, f"expected the 6 pinned (family, weight) pairs, found {found}"
+    assert "@font-face" not in css
+    assert "data:font/" not in css
+    assert "Segoe UI" in css
+    assert "Consolas" in css
 
 
 # =============================================================================
-# 9. CSP allows `font-src data:` (load-bearing for the embedded fonts to
-#    actually load under `default-src 'none'`), offline-only otherwise
+# 9. CSP limits the panel to offline resources
 # =============================================================================
 
 
-def test_09_csp_meta_tag_allows_data_fonts(panel_html):
+def test_09_csp_meta_tag_allows_only_required_offline_sources(panel_html):
     meta_match = re.search(
         r'<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]*)"', panel_html
     )
     assert meta_match, "missing <meta http-equiv=\"Content-Security-Policy\"> tag"
     content = meta_match.group(1)
     assert "default-src 'none'" in content, f"CSP must start from default-src 'none', got: {content}"
-    assert "font-src data:" in content, f"CSP must allow font-src data: for embedded fonts, got: {content}"
+    assert "font-src" not in content, f"CSP must not grant an exception for font resources, got: {content}"
 
 
 # =============================================================================

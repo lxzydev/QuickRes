@@ -1,6 +1,7 @@
 import os
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import quickres.config as config
 
@@ -58,3 +59,41 @@ def test_concurrent_update_config_calls_do_not_lose_either_update(monkeypatch, t
     final = orig_load()
     assert final.get("language") == "en"
     assert final.get("theme") == "dark"
+
+
+def test_update_waits_for_an_open_config_reader(monkeypatch, tmp_path):
+    _use_tmp_paths(monkeypatch, tmp_path)
+    assert config.save_config({"theme": "light"})
+    reader_open = threading.Event()
+    release_reader = threading.Event()
+    writer_started = threading.Event()
+    writer_finished = threading.Event()
+    load_json = config.json.load
+
+    def hold_first_read(stream):
+        if not reader_open.is_set():
+            reader_open.set()
+            assert release_reader.wait(timeout=5)
+        return load_json(stream)
+
+    def update():
+        writer_started.set()
+        try:
+            return config.update_config({"theme": "dark"})
+        finally:
+            writer_finished.set()
+
+    monkeypatch.setattr(config.json, "load", hold_first_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reader = pool.submit(config.load_config)
+        try:
+            assert reader_open.wait(timeout=5)
+            writer = pool.submit(update)
+            assert writer_started.wait(timeout=5)
+            finished_while_open = writer_finished.wait(timeout=0.25)
+        finally:
+            release_reader.set()
+        assert reader.result(timeout=5) == {"theme": "light"}
+        assert not finished_while_open
+        assert writer.result(timeout=5) == {"theme": "dark"}
+    assert config.load_config() == {"theme": "dark"}

@@ -80,3 +80,14 @@ def test_draft_for_another_commit_is_not_overwritten(tmp_path, monkeypatch):
     ])
     with pytest.raises(ValueError, match="another commit"):
         release.draft("owner/repo")
+
+
+def test_draft_notes_include_only_the_selected_written_changelog(tmp_path):
+    (tmp_path / "CHANGELOG.md").write_text(
+        "# Changelog\n\n## 1.4.0\n\n### Added\n\n- System tray settings.\n\n"
+        "## 1.3.0\n\n- Older change.\n", encoding="utf-8",
+    )
+    notes = write_notes(tmp_path, "owner/repo", "1.4.0", None, "abc123")
+    assert "QuickRes 1.4.0" in notes
+    assert "- System tray settings." in notes
+    assert "Older change." not in notes

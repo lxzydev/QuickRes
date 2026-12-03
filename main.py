@@ -1,16 +1,23 @@
+import sys
+
 import velopack
 
 if __name__ == "__main__":
-    velopack.App().set_auto_apply_on_startup(False).run()
+    velopack_app = velopack.App().set_auto_apply_on_startup(False)
+    if sys.platform == "win32":
+        from quickres.startup import remove_login_entry_on_uninstall
+
+        velopack_app.on_before_uninstall_fast_callback(remove_login_entry_on_uninstall)
+    velopack_app.run()
 
 import ctypes
 import json
 import os
-import sys
 import time
 import traceback
 
 from quickres.monitors import run_elevated_worker_op
+from quickres.webview_runtime import has_webview2_runtime, show_missing_webview2
 
 
 def _run_elevated_helper(argv) -> int:
@@ -190,6 +197,10 @@ def main() -> int:
         # foregrounded by enforce_single_instance(). This process exits
         # without ever creating a window.
         return 0
+
+    if has_webview2_runtime() is False:
+        show_missing_webview2()
+        return 1
 
     _launch_webview()
     return 0

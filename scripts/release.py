@@ -52,7 +52,17 @@ def write_notes(root, repository, version, previous, head):
     if previous:
         subprocess.run(["git", "-C", str(root), "merge-base", "--is-ancestor", previous, head], check=True)
     revision = f"{previous}..{head}" if previous else head
-    changes = git(root, "log", "--no-merges", "--format=- %s (%h)", revision)
+    changes = ""
+    changelog = root / "CHANGELOG.md"
+    if changelog.is_file():
+        section = re.search(
+            rf"^## {re.escape(version)}[ \t]*\n(.*?)(?=^## |\Z)",
+            changelog.read_text(encoding="utf-8"), flags=re.M | re.S,
+        )
+        if section:
+            changes = section.group(1).strip()
+    if not changes:
+        changes = git(root, "log", "--no-merges", "--format=- %s (%h)", revision)
     link = f"https://github.com/{repository}/compare/{previous}...v{version}" if previous else f"https://github.com/{repository}/commits/{head}"
     return f"# QuickRes {version}\n\n## Changes\n\n{changes or 'No code changes.'}\n\n[Full changelog]({link})\n\nWindows x64 installer and portable ZIP. Updates are delivered by Velopack.\n"
 

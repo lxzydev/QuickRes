@@ -155,3 +155,39 @@ def test_boot_restores_preferences_and_running_summary_keeps_actual_key(script):
         "summary": "F6",
         "status": "Listening",
     }
+
+
+def test_launch_settings_show_all_options_and_revert_a_failed_write(script):
+    result = _run_harness(script, r"""
+(async () => {
+  const calls = [];
+  el('qr-modal-close').focus = () => {};
+  window.pywebview = {api: {
+    get_launch_preferences: async()=>({ok:true,data:{start_in_tray:true}}),
+    set_launch_preference: async (name,enabled) => {
+      calls.push([name,enabled]);
+      if (name==='start_on_login') return {ok:false,kind:'error',message:'Registry denied'};
+      return {ok:true,data:{enabled}};
+    }
+  }};
+  await el('qr-actionbar').__handlers.click[0]({target:el('qr-open-settings')});
+  const rows = el('qr-overlays').children[0].children[0].children[1].children;
+  const inputs = rows.map(row=>row.children[0]);
+  const initial = inputs.map(input => [input.dataset.launchPreference,input.checked]);
+  const change = el('qr-overlays').__handlers.change[0];
+  inputs[0].checked = true;
+  await change({target:inputs[0]});
+  inputs[3].checked = true;
+  await change({target:inputs[3]});
+  console.log(JSON.stringify({initial,calls,failed:inputs[0].checked,saved:inputs[3].checked,
+    state:S.launchPreferences,disabled:inputs.some(input=>input.disabled)}));
+  process.exit(0);
+})().catch(err=>fail(err.stack));
+""")
+    assert result == {
+        "initial": [["start_on_login", False], ["start_in_tray", True],
+                    ["minimize_to_tray", False], ["start_hotkey_on_launch", False]],
+        "calls": [["start_on_login", True], ["start_hotkey_on_launch", True]],
+        "failed": False, "saved": True,
+        "state": {"start_in_tray": True, "start_hotkey_on_launch": True}, "disabled": False,
+    }

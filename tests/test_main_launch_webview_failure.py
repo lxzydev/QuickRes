@@ -88,3 +88,15 @@ def test_show_startup_failure_calls_message_box_w(monkeypatch):
     _, text, caption, _ = calls[0]
     assert text == "some message"
     assert caption == "QuickRes"
+
+
+@pytest.mark.parametrize(("installed", "expected"), [(False, 1), (True, 0), (None, 0)])
+def test_main_checks_runtime_before_starting_ui(monkeypatch, installed, expected):
+    calls = []
+    monkeypatch.setattr(sys, "argv", ["QuickRes.exe"])
+    monkeypatch.setattr(config, "enforce_single_instance", lambda: True)
+    monkeypatch.setattr(main, "has_webview2_runtime", lambda: calls.append("check") or installed, raising=False)
+    monkeypatch.setattr(main, "show_missing_webview2", lambda: calls.append("dialog"), raising=False)
+    monkeypatch.setattr(main, "_launch_webview", lambda: calls.append("launch"))
+    assert main.main() == expected
+    assert calls == ["check", "dialog" if installed is False else "launch"]

@@ -233,3 +233,111 @@ def test_new_controls_and_duplicate_feedback_use_translated_strings(script):
 """)
     assert result == {"button": "Сохранить", "note": "Поддерживается драйвером", "removeTitle": "Удалить 1728x1080",
                       "statuses": [["ok", "Уже есть"]], "count": 2}
+
+
+def test_background_poll_recovers_both_selects_after_lost_save_response(script):
+    result = _run_harness(script, SETUP + r"""
+(async () => {
+  let stored = [base];
+  window.pywebview = {api:{
+    add_resolution_preset:async () => {
+      stored = [base,custom];
+      throw new Error('Save response lost');
+    },
+    get_resolution_state:async () => ({ok:true,data:snapshot(stored)})
+  }};
+  el('qr-custom-input').value = '1728x1080';
+  await click({target:el('qr-custom-save')});
+  el('qr-hotkey-key').value = 'F9';
+  el('qr-panel').__handlers.change[0]({target:el('qr-hotkey-key')});
+  await refreshResolutionState();
+  const nativeOptions = el('qr-hotkey-native').children[0];
+  stored = [{...base,kind:'low'}, {...custom,kind:'native'}];
+  await refreshResolutionState();
+  console.log(JSON.stringify({
+    cards:S.presets.length, native:options('qr-hotkey-native'), stretched:options('qr-hotkey-stretched'),
+    key:el('qr-hotkey-key').value, preservedOptions:el('qr-hotkey-native').children[0] === nativeOptions
+  }));
+  process.exit(0);
+})().catch(err => fail(err.stack));
+""")
+    assert result == {
+        "cards": 2, "native": ["1920x1080", "1728x1080"], "stretched": ["1920x1080", "1728x1080"],
+        "key": "F9", "preservedOptions": True,
+    }
+
+
+@pytest.mark.parametrize("neighbor", [True, False])
+def test_remove_moves_focus_and_clears_the_favorite(script, neighbor):
+    result = _run_harness(script, SETUP + r"""
+(async () => {
+  S.presets = [base,custom];
+  S.uiPreferences.favorite_resolutions = ['1728x1080'];
+  S.resolutionQuery = KEEP_NEIGHBOR ? '' : '1728';
+  renderResSection(S);
+  const old = el('qr-res-presets').children[0].children[2];
+  document.activeElement = old;
+  const create = document.createElement;
+  document.createElement = () => {
+    const element = create();
+    element.focus = () => { document.activeElement = element; };
+    return element;
+  };
+  el('qr-res-search').focus = () => { document.activeElement = el('qr-res-search'); };
+  window.pywebview = {api:{remove_resolution_preset:async () => ({ok:true,data:snapshot([base])})}};
+  const target = {closest:s => s === '[data-remove-preset]' ? old : null};
+  await click({target});
+  console.log(JSON.stringify({
+    focus:document.activeElement.dataset.resolution || document.activeElement.id,
+    favorites:S.uiPreferences.favorite_resolutions
+  }));
+  process.exit(0);
+})().catch(err => fail(err.stack));
+""".replace("KEEP_NEIGHBOR", "true" if neighbor else "false"))
+    assert result == {"focus": "1920x1080" if neighbor else "qr-res-search", "favorites": []}
+
+
+@pytest.mark.parametrize(("saved_profile", "driver_modes", "expected"), [
+    ({}, [(1920, 1080), (1440, 1080)], ["1920x1080", "1440x1080"]),
+    ({}, [(1920, 1080), (1728, 1080), (1280, 960)], ["1920x1080", "1728x1080"]),
+    ({}, [(1920, 1080), (1280, 960)], ["1920x1080", "1280x960"]),
+    ({"native_res": "1280x960"}, [(1920, 1080), (1280, 960), (900, 960)], ["1280x960", "900x960"]),
+    ({"stretched_res": "1920x1080"}, [(1920, 1080), (1440, 1080)], ["1440x1080", "1920x1080"]),
+    ({"native_res": "2560x1440", "stretched_res": "1728x1080"}, [], ["2560x1440", "1728x1080"]),
+    ({}, [(1920, 1080)], ["1920x1080", ""]),
+    ({}, [], ["", ""]),
+])
+def test_boot_defaults_follow_supported_modes_and_preserve_saved_choices(script, saved_profile, driver_modes, expected):
+    import json
+
+    boot_data = {
+        "hotkey": {"key": "F6", "native_res": "", "stretched_res": "", **saved_profile},
+        "supported_resolutions": [{"width": w, "height": h} for w, h in driver_modes],
+    }
+    result = _run_harness(script, "const bootData = " + json.dumps(boot_data) + r""";
+(async () => {
+  const starts = [];
+  window.pywebview = {api: {
+    get_initial_state: async () => ({ok:true,data:{
+      ...S, current_resolution:{width:1920,height:1080}, faq:[],
+      presets:[
+        {width:1920,height:1080,kind:'native',aspect_ratio:'16:9'},
+        {width:1620,height:1080,kind:'stretched',aspect_ratio:'3:2'},
+        {width:1440,height:1080,kind:'stretched',aspect_ratio:'4:3'},
+        {width:1280,height:960,kind:'low',aspect_ratio:'4:3'}
+      ],
+      ...bootData
+    }}),
+    start_hotkey:async (...args) => {starts.push(args);return {ok:true,data:{running:true}};}
+  }};
+  await boot();
+  const native = el('qr-hotkey-native');
+  const stretched = el('qr-hotkey-stretched');
+  const selected = [native.value, stretched.value];
+  const exists = [native,stretched].every(select => !select.value || select.children.some(o=>o.value===select.value));
+  if (selected.every(Boolean)) await el('qr-panel').__handlers.click[0]({target:el('qr-hotkey-start')});
+  console.log(JSON.stringify({selected,exists,starts}));
+  process.exit(0);
+})().catch(err => fail(err.stack));
+""")
+    assert result == {"selected": expected, "exists": True, "starts": [["F6", *expected]] if all(expected) else []}
