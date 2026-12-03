@@ -148,34 +148,22 @@ def _show_startup_failure(message: str):
     ctypes.windll.user32.MessageBoxW(None, message, "QuickRes", MB_ICONERROR)
 
 
-def _launch_webview(run_app_fn=None) -> None:
-    """Create the pywebview window and run its event loop, with the whole
-    call guarded by a catch-all: window creation/the event-loop start is
-    the single most likely first-launch failure point for any pywebview
-    app -- most commonly the Microsoft Edge WebView2 Runtime not being
-    installed (pywebview's EdgeChromium backend requires it, and Windows
-    does not guarantee it is present). Any exception here is logged to
-    quickres.log via `config.log_msg` (the only trace available under
-    QuickRes.spec's `console=False` build) and reported to the user via
-    `_show_startup_failure`.
-
-    `run_app_fn` is an injectable seam (defaults to the real
-    `quickres.webview.app.run_app`) so tests can exercise the failure path
-    without a real GUI toolkit event loop.
-    """
+def _launch_webview(run_app_fn=None) -> int:
+    """Run the window, or report its startup failure with the diagnostic log path."""
     try:
         if run_app_fn is None:
             from quickres.webview.app import run_app as run_app_fn
 
         run_app_fn()
     except Exception:
-        from quickres.config import log_msg
+        from quickres import config, i18n
 
-        log_msg(f"run_app failed to start:\n{traceback.format_exc()}")
-        _show_startup_failure(
-            "QuickRes couldn't start. Make sure the Microsoft Edge WebView2 "
-            "Runtime is installed, then try again."
-        )
+        config.log_msg(f"run_app failed to start:\n{traceback.format_exc()}")
+        _show_startup_failure(i18n.t(
+            "startup_window_failed", lang=i18n.detect_system_language(), log_path=config.LOG_PATH,
+        ))
+        return 1
+    return 0
 
 
 def main() -> int:
@@ -202,8 +190,7 @@ def main() -> int:
         show_missing_webview2()
         return 1
 
-    _launch_webview()
-    return 0
+    return _launch_webview()
 
 
 if __name__ == "__main__":

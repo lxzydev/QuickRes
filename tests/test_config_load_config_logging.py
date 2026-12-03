@@ -1,5 +1,7 @@
 import os
 
+import pytest
+
 import quickres.config as config
 
 
@@ -46,3 +48,21 @@ def test_load_config_round_trips_valid_config(monkeypatch, tmp_path):
     assert config.save_config(cfg) is True
 
     assert config.load_config() == cfg
+
+
+@pytest.mark.parametrize("contents", ["[]", "null", "true", "42", '"settings"'])
+def test_non_object_config_uses_defaults_and_warns_once(monkeypatch, tmp_path, contents):
+    _use_tmp_paths(monkeypatch, tmp_path)
+    path = tmp_path / "config.json"
+    path.write_text(contents, encoding="utf-8")
+    messages = []
+    monkeypatch.setattr(config, "log_msg", messages.append)
+
+    assert config.load_config() == {}
+    assert config.load_config() == {}
+    assert path.read_text(encoding="utf-8") == contents
+    assert len(messages) == 1
+    assert "expected a JSON object" in messages[0]
+
+    assert config.update_config({"theme": "dark"}) == {"theme": "dark"}
+    assert config.load_config() == {"theme": "dark"}

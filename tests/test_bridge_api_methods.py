@@ -474,3 +474,14 @@ class TestForceUnlockPending:
         # record-wide -- see tests/test_bridge_force_unlock_pending_per_target_scoping.py.
         assert saved[0]["targets"][0]["unlocked_at"] is not None
         assert device_mutated == []
+
+
+@pytest.mark.parametrize("invalid", [[], {}, None, "invalid"])
+def test_initial_state_uses_system_language_for_invalid_config_value(monkeypatch, invalid):
+    config.update_config({"language": invalid})
+    monkeypatch.setattr(bridge_mod.i18n, "detect_system_language", lambda: "ru")
+    monkeypatch.setattr(bridge_mod.display, "get_current_resolution", lambda: (1920, 1080))
+    result = Api().get_initial_state()
+    assert result["ok"]
+    assert result["data"]["language"]["setting"] == "auto"
+    assert result["data"]["language"]["resolved"] == "ru"

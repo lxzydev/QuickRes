@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.4.1
+
+### Changed
+
+- The Updates dialog shows what changed in the new version before you download it, with Download and Cancel buttons and a link to the matching GitHub release.
+- QuickRes can still download an update if its release notes are unavailable.
+
+### Fixed
+
+- QuickRes starts with default settings when its configuration file is damaged or has the wrong format. An invalid language setting falls back to the Windows language.
+- If the window fails to open, the error shows where to find the startup log. QuickRes asks you to install WebView2 only when it confirms the runtime is missing.
+- Rapid clicks on the update buttons no longer start duplicate checks or downloads.
+
 ## 1.4.0
 
 ### Added

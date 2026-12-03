@@ -139,6 +139,13 @@ select.qr-input{cursor:pointer}
 .qr-update-progress-value{height:100%;width:0;background:var(--fg);transition:width var(--dur-med) ease-out}
 .qr-update-progress-indeterminate .qr-update-progress-value{width:38%;animation:qr-progress-indeterminate 1.1s ease-in-out infinite}
 .qr-update-progress-meta{font-family:var(--font-mono);font-size:10.5px;color:var(--fg-dim);font-variant-numeric:tabular-nums}
+.qr-update-notes{padding:10px 12px;border:1px solid var(--line-soft);background:var(--bg);font-size:13px;overflow-wrap:anywhere}
+.qr-update-notes h3,.qr-update-notes h4{margin:0 0 7px;font-size:13px;font-weight:500}
+.qr-update-notes p,.qr-update-notes ul,.qr-update-notes ol{margin:0 0 9px}
+.qr-update-notes ul,.qr-update-notes ol{padding-inline-start:20px}
+.qr-update-notes li+li{margin-top:4px}
+.qr-update-notes .qr-btn{margin-top:3px}
+.qr-update-actions{flex:none;padding:9px 12px;border-top:1px solid var(--line-soft)}
 
 .qr-dialog-title{display:flex;align-items:flex-start;gap:9px}
 .qr-dialog-dot{width:7px;height:7px;border-radius:999px;flex:none;margin-top:6px;background:var(--fg);animation:qr-pulse 2s infinite}
@@ -322,6 +329,7 @@ const CALL_QUIET = {};
 let updatePollTimer = null;
 let updateInstallStarted = false;
 let updatePollInFlight = false;
+let updateCheckInFlight = false;
 const UPDATE_POLL_MS = 250;
 
 /* ==S2 CALL== */
@@ -1056,8 +1064,7 @@ function updateStatusText(status) {
   if (stage === 'ready') return s.update_ready || 'Update downloaded. Restarting to install…';
   if (stage === 'installing') return s.update_installing || 'Restarting to install the update…';
   if (stage === 'failed') return (status && status.error) || s.update_failed || 'Could not download the update.';
-  return i18nFormat(s.update_available_body, { version: (S.updateInfo && S.updateInfo.version) || '' })
-    || ('QuickRes ' + ((S.updateInfo && S.updateInfo.version) || '') + ' is ready to install.');
+  return s.update_restart_after_download || 'QuickRes will restart to install the update after downloading.';
 }
 
 function renderUpdateModalStatus() {
@@ -1097,14 +1104,87 @@ function renderUpdateModalStatus() {
   if (close) close.hidden = busy;
 }
 
+function updateReleaseNotes(info) {
+  const section = document.createElement('section');
+  section.className = 'qr-update-notes';
+  const s = S.strings;
+  const version = info.version || '';
+  const title = document.createElement('h3');
+  title.textContent = i18nFormat(s.update_available_body, { version })
+    || ("What's new in QuickRes " + version).trim();
+  section.appendChild(title);
+
+  const notes = typeof info.release_notes === 'string' ? info.release_notes.trim() : '';
+  let paragraph = null;
+  let list = null;
+  let listType = '';
+  for (const rawLine of notes.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    const heading = /^(#{1,6})\s+(.+)$/.exec(line);
+    const item = /^([-*+]|\d+[.)])\s+(.+)$/.exec(line);
+    // Release content is text only. It cannot add links or HTML to the WebView.
+    const plain = (heading?.[2] || item?.[2] || line)
+      .replace(/!?\[([^\]]*)\]\([^)]+\)/g, '$1')
+      .replace(/(\*\*|__|`)(.+?)\1/g, '$2');
+    if (!line || heading) {
+      paragraph = null;
+      list = null;
+      if (!heading || (heading[1] === '#' && plain === 'QuickRes ' + version)) continue;
+      if (section.children.length === 1 && heading[1] === '##' && plain === 'Changes') continue;
+      const subtitle = document.createElement('h4');
+      subtitle.textContent = plain;
+      section.appendChild(subtitle);
+    } else if (item) {
+      paragraph = null;
+      const type = /^\d/.test(item[1]) ? 'ol' : 'ul';
+      if (!list || listType !== type) {
+        list = document.createElement(type);
+        listType = type;
+        section.appendChild(list);
+      }
+      const entry = document.createElement('li');
+      entry.textContent = plain;
+      list.appendChild(entry);
+    } else {
+      list = null;
+      if (!paragraph) {
+        paragraph = document.createElement('p');
+        section.appendChild(paragraph);
+      }
+      paragraph.textContent += (paragraph.textContent ? ' ' : '') + plain;
+    }
+  }
+
+  if (section.children.length === 1) {
+    const empty = document.createElement('p');
+    empty.textContent = s.update_notes_unavailable || 'Release notes are unavailable.';
+    section.appendChild(empty);
+  }
+  if (info.release_notes_url) {
+    const github = document.createElement('button');
+    github.type = 'button';
+    github.className = 'qr-btn';
+    github.dataset.external = info.release_notes_url;
+    github.textContent = s.update_open_release || 'View release on GitHub';
+    section.appendChild(github);
+  }
+  return section;
+}
+
 function updateModalMarkup(info) {
   const modal = document.createElement('div');
   modal.className = 'qr-modal';
   const s = S.strings;
-  const built = buildModalHead(info && info.migration_required
+  const migration = !!info?.migration_required;
+  const built = buildModalHead(migration
     ? uiText(S, 'Update installation required', 'Нужна установка обновления')
     : (s.update_available_title || 'Update available'));
+  built.title.id = 'qr-update-heading';
+  built.close.setAttribute('aria-label', s.btn_cancel || 'Cancel');
   built.head.appendChild(built.close);
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-labelledby', built.title.id);
   const body = document.createElement('div');
   body.className = 'qr-modal-body';
 
@@ -1136,12 +1216,12 @@ function updateModalMarkup(info) {
   later.type = 'button';
   later.id = 'qr-update-later';
   later.className = 'qr-revert-keep';
-  later.textContent = s.btn_later || 'Later';
+  later.textContent = s.btn_cancel || 'Cancel';
   const now = document.createElement('button');
   now.type = 'button';
   now.id = 'qr-update-now';
   now.className = 'qr-revert-now';
-  now.textContent = s.btn_update_now || 'Update Now';
+  now.textContent = s.btn_update_now || 'Download';
   const retry = document.createElement('button');
   retry.type = 'button';
   retry.id = 'qr-update-retry';
@@ -1150,7 +1230,7 @@ function updateModalMarkup(info) {
   actions.appendChild(later);
   actions.appendChild(now);
   actions.appendChild(retry);
-  if (info && info.migration_required) {
+  if (migration) {
     const installer = document.createElement('button');
     installer.type = 'button';
     installer.className = 'qr-revert-now';
@@ -1159,12 +1239,17 @@ function updateModalMarkup(info) {
     actions.appendChild(installer);
   }
 
+  if (!migration) body.appendChild(updateReleaseNotes(info || {}));
   body.appendChild(note);
   body.appendChild(progress);
   body.appendChild(progressMeta);
-  body.appendChild(actions);
+  if (migration) body.appendChild(actions);
   modal.appendChild(built.head);
   modal.appendChild(body);
+  if (!migration) {
+    actions.classList.add('qr-update-actions');
+    modal.appendChild(actions);
+  }
   return modal;
 }
 
@@ -1232,6 +1317,7 @@ function openModal(kind) {
     backdrop.appendChild(updateModalMarkup(S.updateInfo));
     overlays.appendChild(backdrop);
     renderUpdateModalStatus();
+    el('qr-update-later').focus?.();
   } else if (kind === 'settings') {
     const settings = launchSettingsMarkup();
     backdrop.appendChild(settings);
@@ -1292,11 +1378,16 @@ function startUpdatePolling() {
 }
 
 async function startUpdateDownload() {
-  if (!S.updateInfo || !S.updateInfo.download_url) return;
+  if (!S.updateInfo?.download_url || isUpdateBusy(S.updateStatus)) return;
+  const previous = S.updateStatus;
+  S.updateStatus = {
+    stage: 'downloading', downloaded_bytes: 0, total_bytes: S.updateInfo.total_bytes, error: null,
+  };
+  renderUpdateModalStatus();
   updateInstallStarted = false;
   const status = await call('start_update', S.updateInfo.download_url, S.updateInfo);
-  if (!status) return;
-  S.updateStatus = status;
+  S.updateStatus = status || previous;
+  if (!status) { renderUpdateModalStatus(); return; }
   renderUpdateModalStatus();
   startUpdatePolling();
 }
@@ -1313,6 +1404,7 @@ async function seedGuardAndTick() {
 }
 
 function closeOverlay() {
+  if (S.modal === 'update' && isUpdateBusy(S.updateStatus)) return;
   // The countdown/guard-poll timers track the pending-record state, not
   // this overlay's own DOM lifecycle -- they can be running because the
   // Monitors modal seeded them (seedGuardAndTick/startCountdownIfNeeded) or
@@ -1325,9 +1417,11 @@ function closeOverlay() {
   // should stop them.
   const wasMonitorsModal = S.modal === 'monitors';
   const wasSettingsModal = S.modal === 'settings';
+  const wasUpdateModal = S.modal === 'update';
   el('qr-overlays').innerHTML = '';
   S.modal = null;
   if (wasSettingsModal) el('qr-open-settings').focus();
+  if (wasUpdateModal) el('qr-check-updates').focus?.();
   if (wasMonitorsModal) {
     stopCountdown();
     stopGuardPolling();
@@ -1680,26 +1774,19 @@ el('qr-actionbar').addEventListener('click', async function (e) {
     return;
   }
   if (e.target.id === 'qr-check-updates') {
-    // Do not start a second version check/download on a rapid second click.
-    // The existing job is authoritative and can simply be shown again.
-    if (isUpdateBusy(S.updateStatus)) {
-      openModal('update');
-      startUpdatePolling();
-      return;
-    }
-    const d = await call('check_updates');
-    // The bridge-side check_updates() compares the fetched
-    // version.json against the running version and includes an
-    // update_available boolean -- a genuine update opens the confirm modal
-    // (below) instead of just toasting, so the SHA-256-gated
-    // download/verify/apply pipeline (confirm_update) actually gets a UI
-    // trigger. No update keeps the prior toast.
-    if (d && (d.update_available || d.migration_required)) {
-      S.updateInfo = d;
-      S.updateStatus = { stage: 'idle', downloaded_bytes: 0, total_bytes: null, error: null };
-      openModal('update');
-    } else if (d) {
-      pushStatus('ok', 'You are on the latest version (' + (d.version || '') + ')');
+    if (updateCheckInFlight || isUpdateBusy(S.updateStatus)) return;
+    updateCheckInFlight = true;
+    try {
+      const d = await call('check_updates');
+      if (d && (d.update_available || d.migration_required)) {
+        S.updateInfo = d;
+        S.updateStatus = { stage: 'idle', downloaded_bytes: 0, total_bytes: null, error: null };
+        openModal('update');
+      } else if (d) {
+        pushStatus('ok', 'You are on the latest version (' + (d.version || '') + ')');
+      }
+    } finally {
+      updateCheckInFlight = false;
     }
     return;
   }
@@ -1707,7 +1794,7 @@ el('qr-actionbar').addEventListener('click', async function (e) {
 });
 
 el('qr-overlays').addEventListener('keydown', function (e) {
-  if (S.modal === 'settings' && e.key === 'Escape') closeOverlay();
+  if (e.key === 'Escape' && (S.modal === 'settings' || S.modal === 'update')) closeOverlay();
 });
 
 el('qr-overlays').addEventListener('change', async function (e) {

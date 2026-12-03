@@ -439,17 +439,29 @@ def write_json_atomic(path: str, data: dict) -> bool:
 # On Windows a reader using open() can block os.replace() while the file is
 # open. Use the same lock for reads, direct writes and read-modify-write.
 _update_lock = threading.RLock()
+_last_config_read_error = None
 
 
 def load_config() -> dict:
+    global _last_config_read_error
     with _update_lock:
         try:
-            if os.path.exists(CONFIG_PATH):
-                with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-                    return json.load(f)
-        except Exception as e:
-            log_msg(f"Failed to read config.json: {e}")
-        return {}
+            with open(CONFIG_PATH, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            if not isinstance(cfg, dict):
+                raise ValueError(f"expected a JSON object, found {type(cfg).__name__}")
+        except FileNotFoundError:
+            cfg = {}
+        except (OSError, ValueError, RecursionError) as exc:
+            error = (CONFIG_PATH, str(exc))
+            # The panel polls the config while open. Log new errors without
+            # filling the log with the same warning on each refresh.
+            if error != _last_config_read_error:
+                _last_config_read_error = error
+                log_msg(f"Failed to read config.json: {exc}")
+            return {}
+        _last_config_read_error = None
+        return cfg
 
 
 def save_config(config_dict: dict) -> bool:

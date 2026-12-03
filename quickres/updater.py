@@ -1,8 +1,12 @@
+import json
 import os
 import re
 import sys
 import threading
 import uuid
+from http.client import HTTPException
+from urllib.parse import quote
+from urllib.request import Request, urlopen
 
 import velopack
 from packaging.version import InvalidVersion, Version
@@ -10,8 +14,10 @@ from packaging.version import InvalidVersion, Version
 from quickres import __version__
 from quickres.config import log_msg
 
-REPOSITORY_URL = "https://github.com/lxzydev/QuickRes"
+REPOSITORY = "lxzydev/QuickRes"
+REPOSITORY_URL = f"https://github.com/{REPOSITORY}"
 INSTALLER_URL = REPOSITORY_URL + "/releases/latest"
+_MAX_RELEASE_NOTES_CHARS = 32_000
 _sessions = {}
 _sessions_lock = threading.Lock()
 
@@ -43,6 +49,27 @@ def _create_manager():
     return velopack.UpdateManager(source, options)
 
 
+def _release_notes(asset, tag):
+    markdown = getattr(asset, "NotesMarkdown", None)
+    if isinstance(markdown, str) and markdown.strip():
+        return markdown.strip()[:_MAX_RELEASE_NOTES_CHARS]
+
+    request = Request(
+        f"https://api.github.com/repos/{REPOSITORY}/releases/tags/{quote(tag, safe='')}",
+        headers={"Accept": "application/vnd.github+json", "User-Agent": "QuickRes"},
+    )
+    try:
+        with urlopen(request, timeout=2.5) as response:
+            release = json.loads(response.read(256 * 1024))
+    except (OSError, HTTPException, ValueError) as exc:
+        log_msg(f"Could not read release notes for {tag}: {exc}")
+        return ""
+    if not isinstance(release, dict) or release.get("tag_name") != tag or release.get("draft"):
+        return ""
+    body = release.get("body")
+    return body.strip()[:_MAX_RELEASE_NOTES_CHARS] if isinstance(body, str) else ""
+
+
 def fetch_version_info():
     try:
         manager = _create_manager()
@@ -65,10 +92,13 @@ def fetch_version_info():
                 raise RuntimeError("Too many available update versions; restart QuickRes before checking again")
             token = uuid.uuid4().hex
             _sessions[token] = {"manager": manager, "info": info, "identity": identity, "ready": False, "lock": threading.Lock()}
+    tag = f"v{asset.Version}"
     return {
-        "version": info.TargetFullRelease.Version,
+        "version": asset.Version,
         "download_url": INSTALLER_URL, "update_token": token,
-        "total_bytes": info.TargetFullRelease.Size,
+        "total_bytes": asset.Size,
+        "release_notes": _release_notes(asset, tag),
+        "release_notes_url": f"{REPOSITORY_URL}/releases/tag/{quote(tag, safe='')}",
     }
 
 

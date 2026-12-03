@@ -13,7 +13,7 @@ from scripts import release
 def sdk(monkeypatch):
     updater._sessions.clear()
     calls = []
-    info = SimpleNamespace(TargetFullRelease=SimpleNamespace(Version='99.0.0', Size=100, FileName='QuickRes-99.0.0-full.nupkg', SHA256='a' * 64))
+    info = SimpleNamespace(TargetFullRelease=SimpleNamespace(Version='99.0.0', Size=100, FileName='QuickRes-99.0.0-full.nupkg', SHA256='a' * 64, NotesMarkdown='### Fixed\n\n- Update notes.'))
 
     class Manager:
         def check_for_updates(self):
@@ -165,3 +165,38 @@ def test_release_assets_include_all_feed_files_and_verify_packages(tmp_path, mon
     package.write_bytes(b'changed')
     with pytest.raises(ValueError, match='checksum mismatch'):
         release.release_assets()
+
+
+def test_update_carries_markdown_and_url_for_selected_package(sdk):
+    _, _, info = sdk
+    assert info["release_notes"] == "### Fixed\n\n- Update notes."
+    assert info["release_notes_url"] == "https://github.com/lxzydev/QuickRes/releases/tag/v99.0.0"
+
+
+@pytest.mark.parametrize("outcome", ["success", "wrong_version", "unavailable", "truncated"])
+def test_missing_package_notes_use_exact_github_release_without_blocking_updates(sdk, monkeypatch, outcome):
+    from http.client import IncompleteRead
+    import io
+
+    manager, _, initial = sdk
+    manager.check_for_updates().TargetFullRelease.NotesMarkdown = ""
+    requests = []
+
+    def fetch(request, timeout):
+        requests.append((request.full_url, timeout))
+        if outcome == "unavailable":
+            raise TimeoutError("GitHub timed out")
+        if outcome == "truncated":
+            raise IncompleteRead(b"partial response")
+        tag = "v98.0.0" if outcome == "wrong_version" else "v99.0.0"
+        return io.BytesIO(json.dumps({"tag_name": tag, "body": "Release notes from GitHub"}).encode())
+
+    monkeypatch.setattr(updater, "urlopen", fetch)
+
+    info = updater.fetch_version_info()
+
+    assert requests[0][0] == "https://api.github.com/repos/lxzydev/QuickRes/releases/tags/v99.0.0"
+    assert 0 < requests[0][1] <= 3
+    assert info["version"] == "99.0.0"
+    assert info["update_token"] == initial["update_token"]
+    assert info["release_notes"] == ("Release notes from GitHub" if outcome == "success" else "")

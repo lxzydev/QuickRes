@@ -97,6 +97,38 @@ def test_main_checks_runtime_before_starting_ui(monkeypatch, installed, expected
     monkeypatch.setattr(config, "enforce_single_instance", lambda: True)
     monkeypatch.setattr(main, "has_webview2_runtime", lambda: calls.append("check") or installed, raising=False)
     monkeypatch.setattr(main, "show_missing_webview2", lambda: calls.append("dialog"), raising=False)
-    monkeypatch.setattr(main, "_launch_webview", lambda: calls.append("launch"))
+    monkeypatch.setattr(main, "_launch_webview", lambda: calls.append("launch") or 0)
     assert main.main() == expected
     assert calls == ["check", "dialog" if installed is False else "launch"]
+
+
+@pytest.mark.parametrize(("language", "title"), [
+    ("en", "QuickRes could not open its window."),
+    ("ru", "Не удалось открыть окно QuickRes."),
+])
+def test_failure_with_webview_installed_shows_the_log_path(monkeypatch, tmp_path, language, title):
+    from quickres import i18n
+
+    monkeypatch.setattr(sys, "argv", ["QuickRes.exe"])
+    monkeypatch.setattr(config, "enforce_single_instance", lambda: True)
+    monkeypatch.setattr(main, "has_webview2_runtime", lambda: True)
+    monkeypatch.setattr(main, "show_missing_webview2", lambda: pytest.fail("WebView2 is installed"))
+    monkeypatch.setattr(i18n, "detect_system_language", lambda: language)
+    log = tmp_path / "quickres.log"
+    monkeypatch.setattr(config, "LOG_PATH", str(log))
+    logged = []
+    shown = []
+    monkeypatch.setattr(config, "log_msg", logged.append)
+    monkeypatch.setattr(main, "_show_startup_failure", shown.append)
+
+    def fail():
+        raise OSError("GUI initialization failed")
+
+    launch = main._launch_webview
+    monkeypatch.setattr(main, "_launch_webview", lambda: launch(run_app_fn=fail))
+
+    assert main.main() == 1
+    assert len(shown) == 1 and shown[0].startswith(title)
+    assert str(log) in shown[0]
+    assert "WebView2" not in shown[0]
+    assert any("OSError: GUI initialization failed" in message for message in logged)

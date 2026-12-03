@@ -838,13 +838,13 @@ def test_40_update_modal_strings_use_i18n_not_hardcoded_english(panel_html):
     fn_match = re.search(r"function\s+updateModalMarkup\s*\([\s\S]*?\n\}\n", js)
     assert fn_match, "expected an updateModalMarkup() function"
     body = fn_match.group(0)
-    for key in ("update_available_title", "btn_update_now", "btn_later", "btn_retry_download"):
+    for key in ("update_available_title", "btn_update_now", "btn_cancel", "btn_retry_download"):
         assert re.search(r"\bs\." + key + r"\b", body) or re.search(r"\bS\.strings\." + key + r"\b", body), (
             f"expected updateModalMarkup() to read {key} from state.strings"
         )
     status_fn = re.search(r"function\s+updateStatusText\s*\([^)]*\)\s*\{[\s\S]*?\n\}", js)
     assert status_fn, "expected a translated updateStatusText() helper"
-    for key in ("update_available_body", "update_downloading", "update_verifying", "update_ready", "update_installing", "update_failed"):
+    for key in ("update_restart_after_download", "update_downloading", "update_verifying", "update_ready", "update_installing", "update_failed"):
         assert key in status_fn.group(0), f"expected {key} in translated update status copy"
 
 

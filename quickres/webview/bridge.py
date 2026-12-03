@@ -97,7 +97,8 @@ def _ui_strings(lang: str | None = None) -> dict:
         "revert_dialog_title", "btn_disable_all", "monitors_detected_count",
         "preset_kind_native", "preset_kind_stretched", "preset_kind_low",
         "boot_error_title", "boot_error_body", "btn_retry",
-        "update_available_title", "update_available_body", "btn_update_now", "btn_later",
+        "update_available_title", "update_available_body", "update_notes_unavailable",
+        "update_open_release", "update_restart_after_download", "btn_update_now",
         "btn_retry_download", "update_downloading", "update_downloading_unknown",
         "update_verifying", "update_ready", "update_installing", "update_failed",
     ]
@@ -638,6 +639,8 @@ class Api:
         cfg = config.load_config()
         theme = cfg.get("theme") if cfg.get("theme") in ("dark", "light") else detect_system_theme()
         lang_setting = cfg.get("language", "auto")
+        if not isinstance(lang_setting, str) or lang_setting not in i18n.LANGUAGE_NAMES:
+            lang_setting = "auto"
         resolved_lang = i18n.resolve_language(lang_setting)
         i18n.set_language(resolved_lang)
         saved_presets = _saved_resolution_presets(cfg.get("saved_resolution_presets"))
